@@ -14,9 +14,10 @@ export const ELEMENTS = {
 	visibility: { label: 'Visibility', unit: 'mi', conv: (v) => v, digits: 1 },
 	ceiling: { label: 'Ceiling', unit: 'ft', conv: (v) => v, digits: 0 },
 	sky: { label: 'Sky cover', unit: '%', conv: (v) => v, digits: 0, range: [0, 100] },
-	altimeter: { label: 'Altimeter', unit: 'inHg', conv: (v) => v, digits: 2 },
-	precip: { label: 'Precipitation', unit: 'in', conv: (v) => v, digits: 2 }
+	altimeter: { label: 'Barometric pressure', unit: 'inHg', conv: (v) => v, digits: 2 }
 };
+// Precipitation is not an element (KM40 stopped reporting amounts in 2016);
+// `sentence` still words it when a report carries it.
 
 export function fmt(value, key) {
 	if (value === null || value === undefined || Number.isNaN(value)) return '—';
@@ -43,8 +44,7 @@ export function currentValue(c, key) {
 			visibility: c.visibilitySM,
 			ceiling: c.ceilingFt,
 			sky: c.skyCoverPct,
-			altimeter: c.altimeterInHg,
-			precip: c.precipIn
+			altimeter: c.altimeterInHg
 		}[key] ?? null
 	);
 }
@@ -62,6 +62,13 @@ const DIRS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW'
 export function compass(deg) {
 	if (deg === null || deg === undefined) return '';
 	return DIRS[Math.round(deg / 22.5) % 16];
+}
+
+// A chart axis label: the value at the element's display precision, without
+// float noise (30.400000000000006 -> "30.4") or padded zeros.
+export function tickText(v, key) {
+	const digits = ELEMENTS[key]?.digits ?? 1;
+	return String(Number(Number(v).toFixed(digits)));
 }
 
 // A fixed chart axis for elements with natural bounds, else null (autoscale).
@@ -188,7 +195,17 @@ export function sentence(current) {
 		}
 	}
 	if (current.gustKt) parts.push(`gusting ${fmt(current.gustKt, 'gust')} ${unit('gust')}`);
+	const rain = precipText(current.precipIn);
+	if (rain) parts.push(rain);
 	return parts.join(' · ');
+}
+
+// The hourly amount a report carries (METAR P group), in words; empty when the
+// report has none. P0000 is a trace: some fell, too little to measure.
+export function precipText(inches) {
+	if (inches === null || inches === undefined || Number.isNaN(inches)) return '';
+	if (inches === 0) return 'trace of precipitation in the past hour';
+	return `${inches.toFixed(2)} in of precipitation in the past hour`;
 }
 
 // METAR present-weather codes. Descriptors modify a phenomenon ("blowing snow");

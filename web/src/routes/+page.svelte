@@ -77,7 +77,6 @@
 			return c?.windKt > 0 ? 'variable' : ''; // wind with no direction is variable
 		}
 		if (key === 'temp' && c?.humidity != null) return `${fmt(c.humidity, 'humidity')}% humidity`;
-		if (key === 'precip' && c?.precipIn == null) return 'none in the last report';
 		if (key === 'sky' && c?.sky) return c.sky;
 		return '';
 	}
@@ -175,13 +174,18 @@
 							<dd class="text-slate-300">{prevailingText(el.prevailing, el.prevailingShare)}</dd>
 						</div>
 					{:else}
+						<!-- Today's extremes (local 00:00-23:59), whatever window the chart shows. -->
 						<div class="flex justify-between">
-							<dt class="text-slate-500">Low</dt>
-							<dd class="text-slate-300">{el.hasData ? fmt(el.min, el.element) : '—'}</dd>
+							<dt class="text-slate-500">Today's low</dt>
+							<dd class="text-slate-300" title={el.today ? clockTime(el.today.lowAt) : ''}>
+								{el.today ? fmt(el.today.low, el.element) : '—'}
+							</dd>
 						</div>
 						<div class="flex justify-between">
-							<dt class="text-slate-500">High</dt>
-							<dd class="text-slate-300">{el.hasData ? fmt(el.max, el.element) : '—'}</dd>
+							<dt class="text-slate-500">Today's high</dt>
+							<dd class="text-slate-300" title={el.today ? clockTime(el.today.highAt) : ''}>
+								{el.today ? fmt(el.today.high, el.element) : '—'}
+							</dd>
 						</div>
 						<div class="flex justify-between">
 							<dt class="text-slate-500">Record high</dt>

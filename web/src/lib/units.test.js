@@ -1,7 +1,7 @@
 // Run with: npm --prefix web test   (Node's built-in runner, no extra dependency)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sentence, presetRange, currentValue, isCircular, bearingText, prevailingText, rangeOf, needleAngle, speedText, ELEMENTS, ARCHIVE_START, ARCHIVE_SINCE } from './units.js';
+import { sentence, presetRange, currentValue, isCircular, bearingText, prevailingText, rangeOf, needleAngle, speedText, tickText, ELEMENTS, ARCHIVE_START, ARCHIVE_SINCE } from './units.js';
 
 const obs = (extra) => ({ tempC: 20, windKt: 0, ...extra });
 const lead = (weather) => sentence(obs({ weather })).split(' · ')[0];
@@ -70,13 +70,12 @@ test('currentValue picks the current reading for each element', () => {
 	assert.equal(currentValue(c, 'ceiling'), 4800);
 	assert.equal(currentValue(c, 'sky'), 75);
 	assert.equal(currentValue({ windDir: 245 }, 'winddir'), 245);
-	assert.equal(currentValue(c, 'precip'), null);
 	assert.equal(currentValue(c, 'nope'), null);
 	assert.equal(currentValue(null, 'temp'), null);
 });
 
 test('every element the server reports has a display definition', () => {
-	for (const key of ['temp', 'dewpoint', 'humidity', 'wind', 'gust', 'winddir', 'visibility', 'ceiling', 'sky', 'altimeter', 'precip']) {
+	for (const key of ['temp', 'dewpoint', 'humidity', 'wind', 'gust', 'winddir', 'visibility', 'ceiling', 'sky', 'altimeter']) {
 		assert.ok(ELEMENTS[key], `missing ELEMENTS.${key}`);
 	}
 });
@@ -138,4 +137,24 @@ test('speedText reads as mph, and as a dash with no reading', () => {
 	assert.equal(speedText(null), '—');
 	assert.equal(speedText(undefined), '—');
 	assert.equal(speedText(Number.NaN), '—');
+});
+
+// Chart axis labels must not show float noise from Chart.js's tick steps.
+test('axis labels round to the element precision', () => {
+	assert.equal(tickText(30.400000000000006, 'altimeter'), '30.4');
+	assert.equal(tickText(30.05, 'altimeter'), '30.05');
+	assert.equal(tickText(72.30000000000001, 'temp'), '72.3');
+	assert.equal(tickText(10, 'wind'), '10');
+});
+
+test('barometric pressure is the label for the altimeter setting; no precipitation element', () => {
+	assert.equal(ELEMENTS.altimeter.label, 'Barometric pressure');
+	assert.equal(ELEMENTS.precip, undefined);
+});
+
+// Precipitation lives only in the summary sentence, when a report carries it.
+test('the summary words a reported precipitation amount', () => {
+	assert.equal(sentence(obs({ weather: '-RA', precipIn: 0.12 })), 'Light rain · 68.0°F · calm · 0.12 in of precipitation in the past hour');
+	assert.match(sentence(obs({ precipIn: 0 })), /trace of precipitation in the past hour$/);
+	assert.doesNotMatch(sentence(obs({ precipIn: null })), /precipitation/);
 });

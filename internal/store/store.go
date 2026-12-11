@@ -30,6 +30,9 @@ type Element struct {
 	agg       string
 }
 
+// Precipitation is parsed and stored (precip_in) but is not an element: KM40
+// stopped reporting hourly amounts in 2016. It shows only as present-weather
+// wording in the summary.
 var elements = []Element{
 	{Key: "temp", Label: "Temperature", Unit: "°C", Precision: 1, column: "temp_c", agg: "avg"},
 	{Key: "dewpoint", Label: "Dew point", Unit: "°C", Precision: 1, column: "dewpoint_c", agg: "avg"},
@@ -40,8 +43,7 @@ var elements = []Element{
 	{Key: "visibility", Label: "Visibility", Unit: "mi", Precision: 1, column: "vis_sm", agg: "min"},
 	{Key: "ceiling", Label: "Ceiling", Unit: "ft", Precision: 0, column: "ceiling_ft", agg: "min"},
 	{Key: "sky", Label: "Sky cover", Unit: "%", Precision: 0, column: "sky_cover", agg: "avg"},
-	{Key: "altimeter", Label: "Altimeter", Unit: "inHg", Precision: 2, column: "altimeter_inhg", agg: "avg"},
-	{Key: "precip", Label: "Precipitation", Unit: "in", Precision: 2, column: "precip_in", agg: "sum"},
+	{Key: "altimeter", Label: "Barometric pressure", Unit: "inHg", Precision: 2, column: "altimeter_inhg", agg: "avg"},
 }
 
 // Elements returns the supported elements in display order.
@@ -60,9 +62,23 @@ func element(key string) (Element, bool) {
 	return Element{}, false
 }
 
+// Point is one bucket. V is the element's aggregate; Lo and Hi are the lowest
+// and highest raw observations in the bucket, so a chart can draw the spread a
+// bucket average hides. Lo and Hi are absent for a circular element.
 type Point struct {
-	T time.Time `json:"t"`
-	V float64   `json:"v"`
+	T  time.Time `json:"t"`
+	V  float64   `json:"v"`
+	Lo *float64  `json:"lo,omitempty"`
+	Hi *float64  `json:"hi,omitempty"`
+}
+
+// Extremes is the lowest and highest raw observation in a span, with when each
+// was reported.
+type Extremes struct {
+	Low    float64   `json:"low"`
+	High   float64   `json:"high"`
+	LowAt  time.Time `json:"lowAt"`
+	HighAt time.Time `json:"highAt"`
 }
 
 type Series struct {
@@ -88,6 +104,10 @@ type Series struct {
 	// min/max/average and no records.
 	Prevailing      *float64 `json:"prevailing"`
 	PrevailingShare float64  `json:"prevailingShare"`
+	// Today is the low and high of the station-local calendar day that is
+	// under way (00:00 to 23:59), whatever the window; nil before the day's
+	// first report and for a circular element.
+	Today *Extremes `json:"today"`
 }
 
 // daily is one calendar day's extreme, with the observation that produced it.
@@ -106,7 +126,8 @@ type extreme struct {
 }
 
 type Store struct {
-	db *sql.DB
+	db  *sql.DB
+	now func() time.Time // the clock "today" is read from; tests replace it
 
 	refreshMu sync.Mutex // serialises RefreshRecords
 
@@ -153,7 +174,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, records: map[string]map[string]map[string]daily{}}, nil
+	return &Store{db: db, now: time.Now, records: map[string]map[string]map[string]daily{}}, nil
 }
 
 // migrateSkyCover adds the sky_cover column to a database created before it
@@ -447,13 +468,11 @@ func (s *Store) Series(ctx context.Context, key string, from, to time.Time, poin
 		agg = "MIN"
 	case "max":
 		agg = "MAX"
-	case "sum":
-		agg = "SUM"
 	}
-	q := fmt.Sprintf(`SELECT (obs_time/?)*? b, %s(%s) v, COUNT(%s)
+	q := fmt.Sprintf(`SELECT (obs_time/?)*? b, %s(%[2]s) v, MIN(%[2]s), MAX(%[2]s)
 		FROM observations
-		WHERE obs_time BETWEEN ? AND ? AND %s IS NOT NULL
-		GROUP BY b ORDER BY b`, agg, e.column, e.column, e.column)
+		WHERE obs_time BETWEEN ? AND ? AND %[2]s IS NOT NULL
+		GROUP BY b ORDER BY b`, agg, e.column)
 	rows, err := s.db.QueryContext(ctx, q, bucket, bucket, from.Unix(), to.Unix())
 	if err != nil {
 		return Series{}, err
@@ -462,16 +481,16 @@ func (s *Store) Series(ctx context.Context, key string, from, to time.Time, poin
 
 	out := Series{Element: e.Key, Unit: e.Unit, Precision: e.Precision, Aggregate: e.agg, Points: []Point{}}
 	for rows.Next() {
-		var b, n int64
-		var v float64
-		if err := rows.Scan(&b, &v, &n); err != nil {
+		var b int64
+		var v, lo, hi float64
+		if err := rows.Scan(&b, &v, &lo, &hi); err != nil {
 			return Series{}, err
 		}
 		t := time.Unix(b, 0).UTC()
 		if t.Before(from) {
 			t = from // bucket floor can precede the requested start
 		}
-		p := Point{T: t, V: v}
+		p := Point{T: t, V: v, Lo: &lo, Hi: &hi}
 		out.Points = append(out.Points, p)
 		out.HasData = true
 		if len(out.Points) == 1 || v < out.Min {
@@ -487,26 +506,14 @@ func (s *Store) Series(ctx context.Context, key string, from, to time.Time, poin
 
 	// Bucketed values are averages, so their extremes understate a long
 	// window. Take the true high and low from the raw observations.
-	if agg != "SUM" {
-		for _, x := range []struct {
-			fn string
-			v  *float64
-			at *time.Time
-		}{
-			{"MIN", &out.Min, &out.MinAt},
-			{"MAX", &out.Max, &out.MaxAt},
-		} {
-			var v sql.NullFloat64
-			var ts sql.NullInt64
-			q := fmt.Sprintf(`SELECT %s(%s), obs_time FROM observations
-				WHERE obs_time BETWEEN ? AND ? AND %s IS NOT NULL`, x.fn, e.column, e.column)
-			if err := s.db.QueryRowContext(ctx, q, from.Unix(), to.Unix()).Scan(&v, &ts); err != nil {
-				return Series{}, err
-			}
-			if v.Valid && ts.Valid {
-				*x.v, *x.at = v.Float64, time.Unix(ts.Int64, 0).UTC()
-			}
-		}
+	if x, ok, err := s.rawExtremes(ctx, e.column, from.Unix(), to.Unix()); err != nil {
+		return Series{}, err
+	} else if ok {
+		out.Min, out.MinAt, out.Max, out.MaxAt = x.Low, x.LowAt, x.High, x.HighAt
+	}
+
+	if out.Today, err = s.today(ctx, e); err != nil {
+		return Series{}, err
 	}
 
 	high, low, highDate, lowDate, ok := s.recordsFor(e.Key, from, to)
@@ -516,6 +523,46 @@ func (s *Store) Series(ctx context.Context, key string, from, to time.Time, poin
 		out.RecordHighDate, out.RecordLowDate = highDate, lowDate
 	}
 	return out, nil
+}
+
+// today returns the extremes of the station-local day now falls in, from local
+// midnight to the next (so 23:59 is included); nil when it has no reports yet.
+func (s *Store) today(ctx context.Context, e Element) (*Extremes, error) {
+	n := s.now().In(Local)
+	start := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, Local)
+	end := start.AddDate(0, 0, 1) // a 23 h or 25 h day stays whole
+	x, ok, err := s.rawExtremes(ctx, e.column, start.Unix(), end.Unix()-1)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return &x, nil
+}
+
+// rawExtremes returns the lowest and highest observation of column between two
+// unix times, both included; ok is false when there is none. SQLite takes the
+// bare obs_time from the extreme row when the only aggregate is min/max.
+func (s *Store) rawExtremes(ctx context.Context, column string, from, to int64) (x Extremes, ok bool, err error) {
+	for _, q := range []struct {
+		fn string
+		v  *float64
+		at *time.Time
+	}{
+		{"MIN", &x.Low, &x.LowAt},
+		{"MAX", &x.High, &x.HighAt},
+	} {
+		var v sql.NullFloat64
+		var ts sql.NullInt64
+		sqlText := fmt.Sprintf(`SELECT %s(%[2]s), obs_time FROM observations
+			WHERE obs_time BETWEEN ? AND ? AND %[2]s IS NOT NULL`, q.fn, column)
+		if err := s.db.QueryRowContext(ctx, sqlText, from, to).Scan(&v, &ts); err != nil {
+			return Extremes{}, false, err
+		}
+		if !v.Valid || !ts.Valid {
+			return Extremes{}, false, nil
+		}
+		*q.v, *q.at = v.Float64, time.Unix(ts.Int64, 0).UTC()
+	}
+	return x, true, nil
 }
 
 // recordsFor takes the record high and low across the station-local calendar

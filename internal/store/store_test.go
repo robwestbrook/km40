@@ -665,3 +665,69 @@ func TestOpenClearsStaleBackfillMarksOnce(t *testing.T) {
 		t.Error("marks written after the fix must survive a reopen")
 	}
 }
+
+// Each bucket carries the lowest and highest raw report in it, so a long
+// window can draw the spread its bucket averages hide.
+func TestSeriesBucketsCarryRawLowAndHigh(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	start := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
+	if _, err := s.Upsert(ctx, []metar.Obs{
+		obsAt(start, 10), obsAt(start.Add(time.Hour), 30), // one 6 h bucket: avg 20
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ser, err := s.Series(ctx, "temp", start, start.Add(24*time.Hour), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ser.Points) != 1 {
+		t.Fatalf("got %d points, want 1", len(ser.Points))
+	}
+	p := ser.Points[0]
+	if p.V != 20 || p.Lo == nil || p.Hi == nil || *p.Lo != 10 || *p.Hi != 30 {
+		t.Errorf("point = v %v lo %v hi %v, want 20 / 10 / 30", p.V, p.Lo, p.Hi)
+	}
+}
+
+// Today's low and high cover the station-local day under way, 00:00 through
+// 23:59, whatever window is asked for; yesterday and tomorrow do not count.
+func TestSeriesTodayIsTheLocalCalendarDay(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	s.now = func() time.Time { return chi(t, 2026, 12, 10, 15, 0) }
+	if _, err := s.Upsert(ctx, []metar.Obs{
+		obsAt(chi(t, 2026, 12, 9, 23, 59), -9),  // yesterday
+		obsAt(chi(t, 2026, 12, 10, 0, 0), 2),    // first minute of today
+		obsAt(chi(t, 2026, 12, 10, 13, 55), 14), // today's high
+		obsAt(chi(t, 2026, 12, 10, 23, 59), 1),  // last minute of today
+		obsAt(chi(t, 2026, 12, 11, 0, 0), 40),   // tomorrow
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A 7-day window: its low (-9) and high (40) are not today's.
+	ser, err := s.Series(ctx, "temp", chi(t, 2026, 12, 5, 0, 0), chi(t, 2026, 12, 12, 0, 0), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ser.Today == nil {
+		t.Fatal("today = nil, want today's extremes")
+	}
+	if ser.Today.Low != 1 || !ser.Today.LowAt.Equal(chi(t, 2026, 12, 10, 23, 59)) {
+		t.Errorf("today low = %v at %v, want 1 at 23:59", ser.Today.Low, ser.Today.LowAt)
+	}
+	if ser.Today.High != 14 {
+		t.Errorf("today high = %v, want 14", ser.Today.High)
+	}
+	if ser.Min != -9 || ser.Max != 40 {
+		t.Errorf("window = %v..%v, want -9..40 (unchanged)", ser.Min, ser.Max)
+	}
+
+	s.now = func() time.Time { return chi(t, 2026, 12, 20, 12, 0) } // no reports that day
+	if ser, err = s.Series(ctx, "temp", chi(t, 2026, 12, 5, 0, 0), chi(t, 2026, 12, 12, 0, 0), 50); err != nil {
+		t.Fatal(err)
+	}
+	if ser.Today != nil {
+		t.Errorf("today = %+v, want nil before the day's first report", ser.Today)
+	}
+}

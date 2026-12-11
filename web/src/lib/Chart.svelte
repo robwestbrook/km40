@@ -1,7 +1,7 @@
 <script>
 	import { onMount } from 'svelte';
 	import Chart from 'chart.js/auto';
-	import { convert, unit, isCircular, bearingText, rangeOf, TIMEZONE } from './units.js';
+	import { convert, unit, isCircular, bearingText, rangeOf, tickText, fmt, TIMEZONE } from './units.js';
 
 	export let points = [];
 	export let name = 'temp';
@@ -43,6 +43,18 @@
 		// A bearing wraps at north, so a line would sweep across the whole chart
 		// between 350 and 10: draw dots on a 0-360 axis labelled by compass point.
 		const circular = isCircular(name);
+		// The band is the lowest to highest report in each bucket, behind the
+		// bucket's value, so a long window shows the extremes its line averages
+		// away. Only when some bucket actually spreads.
+		const band = !circular && points.some((p) => p.lo != null && p.hi != null && p.lo !== p.hi);
+		const edge = (k) => ({
+			data: points.map((p) => (p[k] == null ? null : convert(p[k], name))),
+			borderWidth: 0,
+			pointRadius: 0,
+			pointHitRadius: 0,
+			tension: 0.25,
+			spanGaps: true
+		});
 		return {
 			type: 'line',
 			data: {
@@ -52,14 +64,20 @@
 						data: points.map((p) => convert(p.v, name)),
 						borderColor: '#38bdf8',
 						backgroundColor: circular ? '#38bdf8' : 'rgba(56,189,248,0.10)',
-						fill: !circular,
+						fill: !circular && !band,
 						showLine: !circular,
 						borderWidth: large ? 2 : 1.5,
 						pointRadius: circular ? (large ? 2.5 : 1.5) : 0,
 						pointHitRadius: 10,
 						tension: 0.25,
 						spanGaps: true
-					}
+					},
+					...(band
+						? [
+								{ ...edge('hi'), fill: '+1', backgroundColor: 'rgba(56,189,248,0.18)' },
+								{ ...edge('lo'), fill: false }
+							]
+						: [])
 				]
 			},
 			options: {
@@ -72,11 +90,18 @@
 					tooltip: {
 						enabled: large,
 						displayColors: false,
+						filter: (item) => item.datasetIndex === 0,
 						callbacks: {
 							label: (ctx) =>
 								circular
 									? bearingText(ctx.parsed.y)
-									: `${ctx.parsed.y.toFixed(large ? 2 : 1)} ${unit(name)}`
+									: `${tickText(ctx.parsed.y, name)} ${unit(name)}`,
+							afterLabel: (ctx) => {
+								const p = points[ctx.dataIndex];
+								return band && p?.lo != null && p.lo !== p.hi
+									? `range ${fmt(p.lo, name)}–${fmt(p.hi, name)} ${unit(name)}`
+									: '';
+							}
 						}
 					}
 				},
@@ -106,7 +131,7 @@
 									color: '#64748b',
 									maxTicksLimit: large ? 6 : 3,
 									font: { size: 10 },
-									callback: (v) => `${v}`
+									callback: (v) => tickText(v, name)
 								}
 							}
 				}
