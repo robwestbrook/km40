@@ -71,7 +71,7 @@ None block anything.
    home cards switched to today. I told the user; they said "Everything looks correct." Change only if asked.
 2. **Label case:** I wrote "Barometric pressure" (sentence case, like "Dew point"); the user typed "Barometric Pressure". The
    user did not object. Change only if asked.
-3. **Save the stub API into `tools/`?** Offered after this handoff; not yet answered (see Gotchas).
+3. ~~Save the stub API into `tools/`?~~ The user said "yes"; saved as `tools/stub-api.mjs`.
 
 ## Next steps
 
@@ -136,7 +136,7 @@ web/src/routes/+page.svelte home page; cards show Today's low/high and records
 web/src/routes/element/[key]/+page.svelte  detail page; Window low/high and records
 web/build/               gitignored but REQUIRED for go:embed
 deploy/                  deploy.sh, setup-server.sh, km40.service, Caddyfile (block only), README.md
-tools/                   make-icons.py, cdp*.mjs, custom-range.mjs, month-end-gaps.sql
+tools/                   make-icons.py, cdp*.mjs, custom-range.mjs, month-end-gaps.sql, stub-api.mjs (DB-free preview API)
 docs/superpowers/        designs and plans (historical; the 2026-11-14 design still lists precipitation)
 .superpowers/brainstorm/ compass mockups (content/ only)
 handoffs/                archived previous handoffs
@@ -150,10 +150,9 @@ owned by `km40`; backups `/var/lib/km40/backups` (newest 5); unit `/etc/systemd/
 
 ## Gotchas and known problems
 
-- **The stub API lives only in the scratchpad:** `/tmp/claude-1000/s/695522941393/scratchpad/stub-api.mjs` (lost on reboot). It is a
-  Node `http` server on `127.0.0.1:8080` with synthetic data for all 10 elements, including `lo`/`hi`, `today`, and a `-RA` report with
-  `precipIn: 0.04`. `vite preview` proxies `/api` to it (via `server.proxy` in `web/vite.config.js`). If lost, rebuild it the same way
-  (shapes in `internal/store/store.go` `Series`/`Point`/`Extremes` and `internal/api/api.go` `Current`/`Observation`).
+- **The stub API is `tools/stub-api.mjs`** (saved at the user's "yes"). It is a Node `http` server on `127.0.0.1:8080` with synthetic data for all 10 elements, including `lo`/`hi`, `today`, and a `-RA` report with
+  `precipIn: 0.04`. `vite preview` proxies `/api` to it (via `server.proxy` in `web/vite.config.js`). Keep it in step with the API
+  shapes (`internal/store/store.go` `Series`/`Point`/`Extremes`, `internal/api/api.go` `Current`/`Observation`) when they change.
 - **Browser screenshots do not work on this machine** (chrome-devtools MCP wants `/opt/google/chrome/chrome`; headless Brave hangs).
   Serve with `vite preview` and let the user look. `vite preview` needs a few seconds before it answers, and crashes if you rebuild while it runs.
 - **The cached records snapshot** in production (`cache` table, key `records`) still holds a `precip` entry from before; it is ignored
@@ -180,7 +179,7 @@ owned by `km40`; backups `/var/lib/km40/backups` (newest 5); unit `/etc/systemd/
 ```sh
 cd /mnt/ydrive/km40
 git status --short                 # expect clean
-git log --oneline -3               # expect this handoff, then f0f7482, 334ab74
+git log --oneline -4               # expect the stub-api commit, the handoff 0ab8c60, then f0f7482, 334ab74
 git worktree list                  # expect only /mnt/ydrive/km40 [main]
 git fetch origin && git rev-list --count origin/main..main   # expect 0
 go vet ./... && go test -count=1 ./...   # expect 4 ok packages (needs web/build)
